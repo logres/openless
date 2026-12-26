@@ -124,6 +124,7 @@ fn preferences_json_preserving_unknown(
 fn strip_local_only_preferences(value: &mut serde_json::Value) {
     if let serde_json::Value::Object(object) = value {
         object.remove("lowLatencyDictationEnabled");
+        object.remove("microphoneIdleSeconds");
         object.remove("echoCancellationEnabled");
         object.remove("audioDsp");
         // Retire the removed low-memory mode from legacy sync payloads.
@@ -352,6 +353,10 @@ impl PreferencesStore {
                 serde_json::Value::Bool(state.low_latency_dictation_enabled),
             );
             object.insert(
+                "microphoneIdleSeconds".to_string(),
+                serde_json::Value::from(state.microphone_idle_seconds),
+            );
+            object.insert(
                 "echoCancellationEnabled".to_string(),
                 serde_json::Value::Bool(state.echo_cancellation_enabled),
             );
@@ -525,12 +530,14 @@ mod tests {
     fn cloud_snapshot_omits_local_microphone_warm_capture_preference() {
         let mut value = serde_json::json!({
             "lowLatencyDictationEnabled": true,
+            "microphoneIdleSeconds": 120,
             "echoCancellationEnabled": true,
             "audioDsp": {"noiseReduction": "purevox"},
             "microphoneDeviceName": "Built-in Mic",
         });
         strip_local_only_preferences(&mut value);
         assert!(value.get("lowLatencyDictationEnabled").is_none());
+        assert!(value.get("microphoneIdleSeconds").is_none());
         assert!(value.get("echoCancellationEnabled").is_none());
         assert!(value.get("audioDsp").is_none());
         assert_eq!(value["microphoneDeviceName"], "Built-in Mic");
@@ -540,6 +547,21 @@ mod tests {
     fn missing_low_latency_preference_defaults_off() {
         let preferences: UserPreferences = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(!preferences.low_latency_dictation_enabled);
+        assert_eq!(preferences.microphone_idle_seconds, 60);
+    }
+
+    #[test]
+    fn idle_capture_windows_roundtrip_and_unknown_values_fall_back() {
+        for (seconds, expected) in [(0, 0), (30, 30), (60, 60), (120, 120), (300, 300), (7, 60)] {
+            let prefs: UserPreferences = serde_json::from_value(serde_json::json!({
+                "lowLatencyDictationEnabled": true,
+                "microphoneIdleSeconds": seconds,
+            }))
+            .unwrap();
+            assert!(prefs.low_latency_dictation_enabled);
+            assert_eq!(prefs.microphone_idle_seconds, expected);
+            assert_eq!(serde_json::to_value(&prefs).unwrap()["microphoneIdleSeconds"], expected);
+        }
     }
 
     #[test]

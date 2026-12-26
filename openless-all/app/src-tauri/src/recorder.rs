@@ -1379,9 +1379,29 @@ impl WarmActiveCapture {
     }
 }
 
+/// One cancellable timer on the application's runtime. All transitions, including
+/// the final expiry check, are serialized by WarmCaptureHub::lifecycle_gate.
+#[derive(Default)]
+struct WarmIdle {
+    timeout: std::time::Duration,
+    epoch: u64,
+    timer: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+impl WarmIdle {
+    fn cancel(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            self.epoch = self.epoch.wrapping_add(1);
+            timer.abort();
+        }
+    }
+}
+
 /// Owns the optional idle microphone stream. The stream and its ring are never
 /// connected to an ASR consumer or archive until a matching press is promoted.
 pub(crate) struct WarmCaptureHub {
+    weak: std::sync::Weak<Self>,
+    idle: Mutex<WarmIdle>,
     sink: Arc<WarmCaptureSink>,
     recorder: Mutex<Option<Recorder>>,
     runtime_errors: Mutex<HashMap<u64, Sender<RecorderError>>>,
@@ -1401,7 +1421,9 @@ pub(crate) struct WarmCaptureHub {
 
 impl WarmCaptureHub {
     fn new() -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|weak| Self {
+            weak: weak.clone(),
+            idle: Mutex::new(WarmIdle::default()),
             sink: WarmCaptureSink::new(STAGED_CAPTURE_MAX_BYTES),
             recorder: Mutex::new(None),
             runtime_errors: Mutex::new(HashMap::new()),
@@ -1420,9 +1442,64 @@ impl WarmCaptureHub {
     }
 
     fn stop_recorder(&self) {
+        self.idle.lock().cancel();
         if let Some(recorder) = self.recorder.lock().take() {
             recorder.stop();
         }
+    }
+
+    fn can_idle_locked(&self) -> bool {
+        self.recorder.lock().is_some()
+            && !self.cold_capture_active.load(Ordering::Acquire)
+            && !self.preview_active.load(Ordering::Acquire)
+            && !self.activation_is_active()
+            && !self.sink.has_claims()
+    }
+
+    fn refresh_idle_locked(&self) {
+        let mut idle = self.idle.lock();
+        if idle.timeout.is_zero() || !self.can_idle_locked() {
+            idle.cancel();
+            return;
+        }
+        // Unrelated preferences updates must not move the deadline.
+        if idle.timer.is_some() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + idle.timeout;
+        let epoch = idle.epoch;
+        let weak = self.weak.clone();
+        idle.timer = Some(tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            // Recorder::stop joins the audio thread. Keep it off the async workers.
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if let Some(hub) = weak.upgrade() {
+                    hub.expire_idle(epoch);
+                }
+            })
+            .await;
+        }));
+    }
+
+    fn expire_idle(&self, epoch: u64) {
+        let _lifecycle = self.lifecycle_gate.lock();
+        let timeout = {
+            let mut idle = self.idle.lock();
+            // A cancelled timer may already have queued its blocking callback.
+            if idle.epoch != epoch || idle.timer.take().is_none() {
+                return;
+            }
+            idle.epoch = idle.epoch.wrapping_add(1);
+            idle.timeout
+        };
+        if timeout.is_zero() || !self.can_idle_locked() {
+            return;
+        }
+        self.stream_generation.fetch_add(1, Ordering::AcqRel);
+        self.stop_recorder();
+        // No claims exist. Clear the pre-roll only after the last callback exits.
+        self.sink.clear();
+        log::info!("[mic-idle] released after {} ms", timeout.as_millis());
     }
 
     fn notify_runtime_error(&self, error: RecorderError) {
@@ -1466,13 +1543,18 @@ impl WarmCaptureHub {
     }
 
     pub(crate) fn set_activation_generation(&self, generation: u64) {
+        let _lifecycle = self.lifecycle_gate.lock();
+        self.idle.lock().cancel();
         *self.sink.activation_generation.lock() = Some(generation);
     }
 
     pub(crate) fn clear_activation_generation_if(&self, generation: u64) -> bool {
+        let _lifecycle = self.lifecycle_gate.lock();
         let mut active_generation = self.sink.activation_generation.lock();
         if *active_generation == Some(generation) {
             *active_generation = None;
+            drop(active_generation);
+            self.refresh_idle_locked();
             true
         } else {
             false
@@ -1522,6 +1604,27 @@ impl WarmCaptureHub {
             device,
             processing,
         );
+    }
+
+    pub(crate) fn configure_from_settings(
+        &self,
+        enabled: bool,
+        idle_seconds: u16,
+        device_name: Option<String>,
+        processing: openless_core::AudioProcessingConfig,
+    ) {
+        let _lifecycle = self.lifecycle_gate.lock();
+        let timeout = std::time::Duration::from_secs(u64::from(idle_seconds));
+        {
+            let mut idle = self.idle.lock();
+            if idle.timeout != timeout {
+                idle.cancel();
+                idle.timeout = timeout;
+            }
+        }
+        self.standby_requested.store(enabled, Ordering::Release);
+        self.configure_locked(enabled, device_name, processing);
+        self.refresh_idle_locked();
     }
 
     pub(crate) fn configure(
@@ -1627,6 +1730,14 @@ impl WarmCaptureHub {
         if self.recorder.lock().is_some() {
             return Ok(());
         }
+        // In timed mode, setup, preview teardown and preference refreshes must
+        // never wake an idle microphone. arm_internal registers its claim first.
+        if !self.idle.lock().timeout.is_zero()
+            && !self.activation_is_active()
+            && !self.sink.has_claims()
+        {
+            return Ok(());
+        }
         let consumer: Arc<dyn AudioConsumer> = Arc::clone(&self.sink) as Arc<dyn AudioConsumer>;
         let sink_for_level = Arc::clone(&self.sink);
         let level_handler: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |level| {
@@ -1642,13 +1753,15 @@ impl WarmCaptureHub {
         )?;
         let generation = self.stream_generation.fetch_add(1, Ordering::AcqRel) + 1;
         *self.recorder.lock() = Some(recorder);
-        let hub = warm_capture_hub();
+        let weak = self.weak.clone();
         let _ = thread::Builder::new()
             .name("openless-warm-capture-watchdog".into())
             .spawn(move || {
                 if let Ok(error) = runtime_errors.recv() {
                     log::warn!("[recorder] warm microphone stream stopped: {error}");
-                    hub.stop_after_runtime_error(generation, error);
+                    if let Some(hub) = weak.upgrade() {
+                        hub.stop_after_runtime_error(generation, error);
+                    }
                 }
             });
         Ok(())
@@ -1807,9 +1920,14 @@ impl WarmCaptureHub {
             }
             self.sink
                 .arm_with_limit(press_id, include_preroll, staged_max_bytes)?;
+            self.idle.lock().cancel();
+            let waking = self.recorder.lock().is_none();
             if let Err(error) = self.ensure_started_locked(device_name.clone()) {
                 self.sink.discard(press_id);
                 return Err(error);
+            }
+            if waking {
+                log::info!("[mic-idle] opened on press={press_id}");
             }
             drop(lifecycle);
             return Ok(WarmStagedRecorder {
@@ -1845,6 +1963,7 @@ impl WarmCaptureHub {
                 self.configure_locked(enabled, device_name, processing);
             }
         }
+        self.refresh_idle_locked();
     }
 
     pub(crate) fn begin_cold_capture(&self) -> Result<(), RecorderError> {
@@ -1882,6 +2001,7 @@ impl WarmCaptureHub {
         if let Some((enabled, device_name, processing)) = pending_configuration {
             self.configure_locked(enabled, device_name, processing);
         }
+        self.refresh_idle_locked();
     }
 
     /// Temporarily stop the warm stream while the settings preview owns the microphone.
@@ -4590,6 +4710,130 @@ mod tests {
         assert!(warm_capture_enabled(true, false));
         assert!(warm_capture_enabled(false, true));
         assert!(!warm_capture_enabled(false, false));
+    }
+
+    fn idle_test_hub() -> Arc<WarmCaptureHub> {
+        let hub = WarmCaptureHub::new();
+        hub.configure_from_settings(true, 60, None, Default::default());
+        assert!(hub.recorder.lock().is_none());
+        *hub.recorder.lock() = Some(Recorder {
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            join_handle: Mutex::new(None),
+            archive_writer: None,
+            raw_archive_writer: None,
+            state: Arc::new(StreamState::new()),
+        });
+        hub
+    }
+
+    #[test]
+    fn warm_idle_resets_after_last_claim_and_clears_preroll() {
+        let hub = idle_test_hub();
+        let arm = |id| hub.arm(id, None, Default::default()).unwrap();
+        arm(1).discard().unwrap();
+        let first = hub.idle.lock().epoch;
+        let a = arm(2);
+        let b = arm(3);
+        let (active, _errors, _) = a
+            .commit(
+                Arc::new(RecordingConsumer::default()),
+                Arc::new(|_| {}),
+                ArchiveTargets::default(),
+            )
+            .unwrap();
+        assert!(hub.idle.lock().timer.is_none());
+        hub.expire_idle(first);
+        assert!(hub.recorder.lock().is_some());
+        active.stop();
+        assert!(hub.idle.lock().timer.is_none());
+        drop(b);
+        let second = hub.idle.lock().epoch;
+        assert_ne!(first, second);
+        hub.expire_idle(first);
+        assert!(hub.recorder.lock().is_some());
+        assert!(hub.idle.lock().timer.is_some());
+        hub.sink.consume_pcm_chunk(&[1, 2, 3, 4]);
+        hub.configure_from_settings(true, 60, None, Default::default());
+        assert_eq!(hub.idle.lock().epoch, second);
+        hub.expire_idle(second);
+        assert!(hub.recorder.lock().is_none());
+        assert!(hub.enabled.load(Ordering::Acquire));
+        let state = hub.sink.state.lock();
+        let WarmCaptureSinkState::Ring { pcm, claims } = &*state;
+        assert!(pcm.is_empty() && claims.is_empty());
+        drop(state);
+        hub.end_preview();
+        hub.resume_after_cold_capture();
+        hub.configure_from_settings(true, 120, None, Default::default());
+        assert!(hub.recorder.lock().is_none());
+    }
+
+    #[test]
+    fn warm_idle_honors_voice_activation_preview_and_always_ready() {
+        let hub = idle_test_hub();
+        hub.configure_from_settings(true, 30, None, Default::default());
+        let first = hub.idle.lock().epoch;
+        hub.set_activation_generation(17);
+        hub.expire_idle(first);
+        assert!(hub.recorder.lock().is_some());
+        assert!(hub.idle.lock().timer.is_none());
+        assert!(hub.clear_activation_generation_if(17));
+        assert!(hub.idle.lock().timer.is_some());
+        let second = hub.idle.lock().epoch;
+        hub.configure_from_settings(true, 0, None, Default::default());
+        hub.expire_idle(second);
+        assert!(hub.recorder.lock().is_some());
+        assert!(hub.idle.lock().timer.is_none());
+        hub.configure_from_settings(true, 300, None, Default::default());
+        assert!(hub.idle.lock().timer.is_some());
+        assert!(hub.begin_preview());
+        assert!(hub.idle.lock().timer.is_none());
+        hub.end_preview();
+        assert!(hub.recorder.lock().is_none());
+    }
+
+    #[test]
+    #[ignore = "uses the default capture device, never archives or connects to ASR"]
+    fn warm_idle_device_cycle() {
+        use std::time::{Duration, Instant};
+        let hub = WarmCaptureHub::new();
+        hub.configure_from_settings(true, 2, None, Default::default());
+        assert!(hub.recorder.lock().is_none());
+        let start = Instant::now();
+        let arm = |id| {
+            let now = Instant::now();
+            let staged = hub.arm(id, None, Default::default()).unwrap();
+            eprintln!("press {id} arm_us={}", now.elapsed().as_micros());
+            staged
+        };
+        let first = arm(1);
+        let generation = hub.stream_generation.load(Ordering::Acquire);
+        thread::sleep(Duration::from_millis(650));
+        let stream = hub.recorder.lock().as_ref().unwrap().state.clone();
+        assert!(stream.first_output_pcm_us.load(Ordering::Acquire) > 0);
+        eprintln!("first_pcm_us={}", stream.first_output_pcm_us.load(Ordering::Acquire));
+        first.discard().unwrap();
+        thread::sleep(Duration::from_millis(650));
+        let second = arm(2);
+        thread::sleep(Duration::from_millis(2300));
+        assert_eq!(hub.stream_generation.load(Ordering::Acquire), generation);
+        assert!(hub.recorder.lock().is_some());
+        drop(second);
+        let idle_at = Instant::now();
+        while hub.recorder.lock().is_some() && idle_at.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(hub.recorder.lock().is_none());
+        assert!(idle_at.elapsed() >= Duration::from_millis(1950));
+        eprintln!("released after {} ms of inactivity", idle_at.elapsed().as_millis());
+        thread::sleep(Duration::from_millis(1100));
+        let third = arm(3);
+        assert!(hub.stream_generation.load(Ordering::Acquire) > generation);
+        thread::sleep(Duration::from_millis(700));
+        assert!(hub.recorder.lock().as_ref().unwrap().state.first_output_pcm_us.load(Ordering::Acquire) > 0);
+        drop(third);
+        hub.stop();
+        eprintln!("cycle complete after {} ms", start.elapsed().as_millis());
     }
 
     #[test]

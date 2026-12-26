@@ -379,6 +379,17 @@ fn default_silence_auto_stop_seconds() -> f32 {
     3.0
 }
 
+fn default_microphone_idle_seconds() -> u16 {
+    60
+}
+
+fn microphone_idle_seconds(value: u16) -> u16 {
+    match value {
+        0 | 30 | 60 | 120 | 300 => value,
+        _ => default_microphone_idle_seconds(),
+    }
+}
+
 fn default_voice_activation_wake_phrase() -> String {
     crate::voice_activation::DEFAULT_WAKE_PHRASE.into()
 }
@@ -459,9 +470,12 @@ pub struct UserPreferences {
     #[serde(default)]
     pub stable_transcription_enabled: bool,
     /// Keep a native microphone stream warm and retain a bounded in-memory pre-roll.
-    /// This is opt-in because the OS microphone indicator remains active while enabled.
+    /// The OS microphone indicator remains active during the warm interval.
     #[serde(default)]
     pub low_latency_dictation_enabled: bool,
+    /// Local Windows preference. Zero keeps the microphone open continuously.
+    #[serde(default = "default_microphone_idle_seconds")]
+    pub microphone_idle_seconds: u16,
     /// Play an instantly synthesized cue when the recording hotkey enters the
     /// recording state ("recording started"). Default on; can be disabled in
     /// the "Recording & Input" settings. The cue is synthesized by the capsule
@@ -1103,6 +1117,8 @@ struct UserPreferencesWire {
     stable_transcription_enabled: bool,
     #[serde(default)]
     low_latency_dictation_enabled: bool,
+    #[serde(default = "default_microphone_idle_seconds")]
+    microphone_idle_seconds: u16,
     #[serde(default = "default_true")]
     audio_cue_on_record: bool,
     #[serde(default)]
@@ -1412,6 +1428,7 @@ impl Default for UserPreferencesWire {
             audio_dsp: prefs.audio_dsp.normalized(),
             stable_transcription_enabled: prefs.stable_transcription_enabled,
             low_latency_dictation_enabled: prefs.low_latency_dictation_enabled,
+            microphone_idle_seconds: microphone_idle_seconds(prefs.microphone_idle_seconds),
             audio_cue_on_record: prefs.audio_cue_on_record,
             silence_auto_stop_enabled: prefs.silence_auto_stop_enabled,
             silence_auto_stop_seconds: prefs.silence_auto_stop_seconds,
@@ -1669,6 +1686,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
             audio_dsp: wire.audio_dsp.normalized(),
             stable_transcription_enabled: wire.stable_transcription_enabled,
             low_latency_dictation_enabled: wire.low_latency_dictation_enabled,
+            microphone_idle_seconds: microphone_idle_seconds(wire.microphone_idle_seconds),
             audio_cue_on_record: wire.audio_cue_on_record,
             silence_auto_stop_enabled: wire.silence_auto_stop_enabled,
             silence_auto_stop_seconds: wire.silence_auto_stop_seconds,
@@ -2112,6 +2130,7 @@ impl Default for UserPreferences {
             audio_dsp: Default::default(),
             stable_transcription_enabled: false,
             low_latency_dictation_enabled: false,
+            microphone_idle_seconds: default_microphone_idle_seconds(),
             audio_cue_on_record: true,
             silence_auto_stop_enabled: false,
             silence_auto_stop_seconds: default_silence_auto_stop_seconds(),

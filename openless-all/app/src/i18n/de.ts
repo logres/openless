@@ -1560,7 +1560,11 @@ export const de: typeof zhCN = {
         'Wenn aktiviert, verbindet sich ASR erst nach dem Aufnahmestopp und erhält die gesamte Aufnahme. Das Ergebnis erscheint später, aber Verbindungsaufbau und Netzwerkschwankungen während der Aufnahme stören die Aufzeichnung nicht.',
       lowLatencyDictationLabel: 'Aufnahme mit niedriger Latenz',
       lowLatencyDictationDesc:
-        'Hält einen Mikrofonstream bereit und bewahrt bis zu 500 ms im Speicher, damit Sprache direkt nach dem Kurzbefehl seltener verloren geht. Vor der Bestätigung wird Audio weder gespeichert noch hochgeladen; der Stromverbrauch steigt und die Mikrofonanzeige bleibt aktiv.',
+        'Hält das Mikrofon zwischen Diktaten bereit und puffert bis zu 500 ms im Speicher. Die Mikrofonanzeige bleibt dabei aktiv. Vor Bestätigung der Aufnahme wird kein Audio gespeichert oder hochgeladen.',
+      microphoneIdleLabel: 'Mikrofon bei Inaktivität freigeben',
+      microphoneIdleDesc:
+        'Der Timer beginnt nach Ende oder Abbruch eines Diktats. Ein Tastendruck startet die nächste Aufnahme. Bei aktiver Sprachaktivierung bleibt das Mikrofon bereit.',
+      microphoneIdleNever: 'Immer bereit',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',

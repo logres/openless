@@ -1570,7 +1570,11 @@ export const fr: typeof zhCN = {
         'Une fois activé, l’ASR se connecte après l’arrêt et reçoit l’enregistrement complet. Le résultat arrive plus tard, mais la capture n’est pas perturbée par le délai de connexion ni par les variations du réseau pendant l’enregistrement.',
       lowLatencyDictationLabel: 'Capture à faible latence',
       lowLatencyDictationDesc:
-        'Garde un flux microphone prêt et conserve jusqu’à 500 ms en mémoire afin de réduire les mots perdus juste après le raccourci. Aucun audio n’est enregistré ni envoyé avant confirmation ; ce mode consomme davantage et maintient l’indicateur du microphone actif.',
+        'Garde le micro prêt entre deux dictées avec un tampon de 500 ms maximum en mémoire. Le voyant reste alors allumé. Aucun son n’est enregistré ni envoyé avant confirmation.',
+      microphoneIdleLabel: 'Libérer le micro en cas d’inactivité',
+      microphoneIdleDesc:
+        'Le délai commence à la fin ou à l’annulation de la dictée. Un appui sur le raccourci relance la prise de son. L’écoute du mot de réveil maintient le micro actif.',
+      microphoneIdleNever: 'Toujours prêt',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',

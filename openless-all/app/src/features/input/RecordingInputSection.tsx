@@ -78,7 +78,7 @@ export function RecordingInputSection({
   onOpenLocalModels?: () => void;
   surface?: RecordingSurface;
 } = {}) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const os = forcedOs ?? getRuntimeOS();
   const { prefs, capability, updatePrefs: savePrefs, refresh } = useHotkeySettings();
   const [platformCaps, setPlatformCaps] = useState<PlatformCapabilities | null>(
@@ -707,6 +707,30 @@ export function RecordingInputSection({
                   onToggle={onLowLatencyDictationChange}
                 />
               </SettingRow>
+              {prefs.lowLatencyDictationEnabled && (
+                <SettingRow
+                  label={t('settings.recording.microphoneIdleLabel')}
+                  desc={t('settings.recording.microphoneIdleDesc')}
+                >
+                  <SelectLite
+                    value={String(prefs.microphoneIdleSeconds ?? 60)}
+                    onChange={(next) => savePrefs({ ...prefs, microphoneIdleSeconds: Number(next) })}
+                    options={[30, 60, 120, 300, 0].map((seconds) => ({
+                      value: String(seconds),
+                      label:
+                        seconds === 0
+                          ? t('settings.recording.microphoneIdleNever')
+                          : new Intl.NumberFormat(i18n.resolvedLanguage || i18n.language, {
+                              style: 'unit',
+                              unit: seconds < 60 ? 'second' : 'minute',
+                              unitDisplay: 'long',
+                            }).format(seconds < 60 ? seconds : seconds / 60),
+                    }))}
+                    ariaLabel={t('settings.recording.microphoneIdleLabel')}
+                    style={{ width: 200, maxWidth: '100%', minWidth: 0 }}
+                  />
+                </SettingRow>
+              )}
               <SettingRow
                 label={t('settings.recording.voiceActivationLabel')}
                 desc={t('settings.recording.voiceActivationDesc')}

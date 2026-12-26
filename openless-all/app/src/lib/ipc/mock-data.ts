@@ -53,6 +53,7 @@ export let mockSettings: UserPreferences = {
   muteDuringRecording: false,
   stableTranscriptionEnabled: false,
   lowLatencyDictationEnabled: false,
+  microphoneIdleSeconds: 60,
   audioEnhancementEnabled: false,
   echoCancellationEnabled: false,
   voiceActivationEnabled: false,

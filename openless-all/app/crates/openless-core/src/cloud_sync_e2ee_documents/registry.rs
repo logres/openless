@@ -187,6 +187,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "local_only_microphone_capture",
     },
     PreferenceField {
+        rust_name: "microphone_idle_seconds",
+        key: "microphoneIdleSeconds",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Unsigned16,
+        reason: "local_only_microphone_capture",
+    },
+    PreferenceField {
         rust_name: "echo_cancellation_enabled",
         key: "echoCancellationEnabled",
         class: PreferenceClass::Excluded,

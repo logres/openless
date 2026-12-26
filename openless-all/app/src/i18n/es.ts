@@ -1552,7 +1552,11 @@ export const es: typeof zhCN = {
         'Al activarlo, ASR se conecta solo después de detener la grabación y recibe el audio completo. El resultado tarda más, pero la captura no se ve afectada por retrasos de conexión ni por inestabilidad de red durante la grabación.',
       lowLatencyDictationLabel: 'Captura de baja latencia',
       lowLatencyDictationDesc:
-        'Mantén preparado el flujo del micrófono y conserva hasta 500 ms en memoria para reducir la pérdida de voz justo después del atajo. El audio no se guarda ni se sube antes de confirmar la grabación; consume más energía y mantiene activo el indicador del micrófono.',
+        'Mantiene el micrófono listo entre dictados y conserva hasta 500 ms en memoria. El indicador permanece encendido mientras está listo. El audio no se guarda ni se sube hasta que confirmas la grabación.',
+      microphoneIdleLabel: 'Liberar el micrófono inactivo',
+      microphoneIdleDesc:
+        'El plazo empieza al finalizar o cancelar el dictado. Pulsa el atajo una vez para volver a grabar. La escucha de la palabra de activación mantiene el micrófono abierto.',
+      microphoneIdleNever: 'Siempre listo',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',

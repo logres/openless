@@ -167,8 +167,9 @@ pub(crate) fn backend_dependencies(
             0,
             prefs.voice_activation_enabled && prefs.voice_activation_hotkey_linked,
         );
-        warm_hub.configure(
+        warm_hub.configure_from_settings(
             crate::recorder::warm_capture_enabled(prefs.low_latency_dictation_enabled, false),
+            prefs.microphone_idle_seconds,
             (!prefs.microphone_device_name.trim().is_empty())
                 .then(|| prefs.microphone_device_name.clone()),
             openless_core::AudioProcessingConfig {

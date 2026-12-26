@@ -1530,7 +1530,11 @@ export const en: typeof zhCN = {
         'When enabled, ASR connects only after recording stops and receives the complete audio. Results arrive later, but connection delays and network instability during recording cannot interrupt capture.',
       lowLatencyDictationLabel: 'Low-latency capture',
       lowLatencyDictationDesc:
-        'Keep a microphone stream ready and retain up to 500\u00a0ms in memory so speech immediately after the hotkey is less likely to be missed. Audio is not saved or uploaded until you confirm recording; this uses more power and keeps the microphone indicator active.',
+        'Keep the microphone ready between dictations and buffer up to 500 ms in memory to catch the first words. The mic indicator stays on while ready. No audio is saved or uploaded before you confirm recording.',
+      microphoneIdleLabel: 'Release idle microphone',
+      microphoneIdleDesc:
+        'The timer starts when dictation ends or is cancelled. Press the hotkey once to start again. Voice wake listening keeps the mic open.',
+      microphoneIdleNever: 'Always ready',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
